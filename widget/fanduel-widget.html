@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>FanDuel Value Widget</title>
+<!--
+  FanDuel Value Widget  —  super-ev-scanner
+  ------------------------------------------------------------------
+  A self-contained, dependency-free widget that displays FanDuel odds
+  with the project's +EV value layer (dark green = best value ->
+  dark red = poor value), mirroring The Odds API's single-bookmaker
+  widget but adding the de-vigged consensus / expected-value analysis.
+
+  USAGE
+    As an iframe (configure via query params):
+      <iframe src="fanduel-widget.html?view=ev&theme=dark&limit=25
+                    &dataUrl=https://example.com/ev.json"
+              style="width:420px;height:640px;border:0"></iframe>
+
+    Or set window.SUPER_EV_WIDGET before this file's script runs.
+
+  DATA
+    `dataUrl` should return JSON produced by the scanner:
+        python main.py ev  --save-json ev.json
+        python main.py arb --save-json arb.json
+        python main.py props --save-json props.json
+    With no dataUrl it renders the bundled SAMPLE so it works offline
+    (e.g. inside a Claude Artifact with no network).
+
+  CONFIG (query param or window.SUPER_EV_WIDGET key)
+    view      "ev" | "arb" | "props"      (default "ev")
+    theme     "light" | "dark"            (default "light")
+    limit     max rows                    (default 25)
+    evScale   value (%) that maps to the deepest green/red (default 8)
+    dataUrl   JSON endpoint               (default: bundled sample)
+    title     header text
+-->
+<style>
+  :root {
+    --bg: #ffffff; --fg: #16181d; --muted: #6b7280; --line: #e6e8eb;
+    --card: #f7f8fa; --accent: #1493ff; /* FanDuel blue */
+  }
+  [data-theme="dark"] {
+    --bg: #0f1115; --fg: #e8eaed; --muted: #9aa0a6; --line: #232733;
+    --card: #171a21; --accent: #1493ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .se-widget { max-width: 560px; margin: 0 auto; padding: 14px; }
+  .se-head { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .se-logo {
+    width: 26px; height: 26px; border-radius: 6px; background: var(--accent);
+    color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 13px;
+  }
+  .se-title { font-size: 16px; font-weight: 700; }
+  .se-sub { color: var(--muted); font-size: 12px; margin: 0 0 12px 36px; }
+  .se-tabs { display: flex; gap: 6px; margin: 0 0 12px 0; }
+  .se-tab {
+    font-size: 12px; padding: 5px 11px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--line); background: transparent; color: var(--muted);
+  }
+  .se-tab[aria-selected="true"] { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .se-row {
+    display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--card); margin-bottom: 8px;
+  }
+  .se-sel { font-weight: 600; }
+  .se-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .se-odds {
+    font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px;
+    min-width: 58px; text-align: center; padding: 4px 8px; border-radius: 8px;
+    border: 1px solid var(--line);
+  }
+  .se-badge {
+    font-weight: 800; font-size: 13px; color: #fff; border-radius: 8px;
+    padding: 5px 9px; min-width: 64px; text-align: center; font-variant-numeric: tabular-nums;
+  }
+  .se-bar { height: 4px; border-radius: 3px; margin-top: 6px; }
+  .se-legend {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px;
+    color: var(--muted); font-size: 11px;
+  }
+  .se-grad { flex: 1; height: 8px; border-radius: 5px;
+    background: linear-gradient(90deg,#7f0000,#e03131,#ffc9c9,#f1f3f5,#b2f2bb,#37b24d,#0b5d1e); }
+  .se-empty { color: var(--muted); text-align: center; padding: 28px 0; }
+  .se-foot { color: var(--muted); font-size: 10.5px; margin-top: 10px; text-align: right; }
+  a.se-cta { color: var(--accent); text-decoration: none; font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="se-widget" id="seWidget">
+  <div class="se-head">
+    <div class="se-logo">FD</div>
+    <div class="se-title" id="seTitle">FanDuel Value Board</div>
+  </div>
+  <div class="se-sub" id="seSub">de-vigged consensus vs FanDuel's price · green = +EV</div>
+  <div class="se-tabs" id="seTabs"></div>
+  <div id="seList"></div>
+  <div class="se-legend">
+    <span>poor value</span><div class="se-grad"></div><span>best value</span>
+  </div>
+  <div class="se-foot" id="seFoot"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---- gradient: dark red -> pink -> light green -> dark green -----
+  var STOPS = [
+    [0.00, [127, 0, 0]], [0.22, [224, 49, 49]], [0.42, [255, 201, 201]],
+    [0.50, [241, 243, 245]], [0.58, [178, 242, 187]], [0.78, [55, 178, 77]],
+    [1.00, [11, 93, 30]]
+  ];
+  function lerp(a, b, t) { return Math.round(a + (b - a) * t); }
+  function gradient(pos) {
+    pos = Math.max(0, Math.min(1, pos));
+    for (var i = 1; i < STOPS.length; i++) {
+      if (pos <= STOPS[i][0]) {
+        var lo = STOPS[i - 1], hi = STOPS[i];
+        var t = (pos - lo[0]) / (hi[0] - lo[0] || 1);
+        var c = [0, 1, 2].map(function (k) { return lerp(lo[1][k], hi[1][k], t); });
+        return "rgb(" + c.join(",") + ")";
+      }
+    }
+    return "rgb(11,93,30)";
+  }
+  // value (%) -> gradient position, anchored so 0 = midpoint (0.5)
+  function colorFor(value, scale) {
+    var t = Math.max(-1, Math.min(1, value / (scale || 8)));
+    return gradient((t + 1) / 2);
+  }
+  function fmtOdds(american) {
+    if (american === undefined || american === null) return "—";
+    return american > 0 ? "+" + american : "" + american;
+  }
+
+  // ---- config -------------------------------------------------------
+  function readConfig() {
+    var cfg = Object.assign({
+      view: "ev", theme: "light", limit: 25, evScale: 8, dataUrl: "", title: ""
+    }, window.SUPER_EV_WIDGET || {});
+    var q = new URLSearchParams(location.search);
+    ["view", "theme", "dataUrl", "title"].forEach(function (k) {
+      if (q.get(k)) cfg[k] = q.get(k);
+    });
+    if (q.get("limit")) cfg.limit = parseInt(q.get("limit"), 10);
+    if (q.get("evScale")) cfg.evScale = parseFloat(q.get("evScale"));
+    return cfg;
+  }
+
+  // ---- bundled sample (renders with no network) ---------------------
+  var SAMPLE = {
+    ev: [
+      { selection: "New York Knicks +110", event_name: "Knicks @ Celtics", market: "h2h", american_odds: 110, ev_pct: 10.02, edge_pct: 4.77, consensus_true_prob: 52.39 },
+      { selection: "Over 45.5 -108", event_name: "Bills @ Chiefs", market: "totals", american_odds: -108, ev_pct: 7.40, edge_pct: 3.90, consensus_true_prob: 55.9 },
+      { selection: "Dodgers -135", event_name: "Dodgers @ Giants", market: "h2h", american_odds: -135, ev_pct: 4.10, edge_pct: 2.30, consensus_true_prob: 59.4 },
+      { selection: "Avalanche +1.5 -150", event_name: "Avs @ Stars", market: "spreads", american_odds: -150, ev_pct: 2.30, edge_pct: 1.40, consensus_true_prob: 61.5 },
+      { selection: "Heat +120", event_name: "Heat @ Bucks", market: "h2h", american_odds: 120, ev_pct: 0.90, edge_pct: 0.60, consensus_true_prob: 46.3 },
+      { selection: "Jets +180", event_name: "Jets @ Patriots", market: "h2h", american_odds: 180, ev_pct: -4.80, edge_pct: -2.10, consensus_true_prob: 34.0 }
+    ],
+    arb: [
+      { selection: "Bills / Chiefs", event_name: "Bills @ Chiefs", market: "h2h", american_odds: 110, ev_pct: 3.73 },
+      { selection: "Knicks / Celtics", event_name: "Knicks @ Celtics", market: "h2h", american_odds: 110, ev_pct: 2.90 }
+    ],
+    props: [
+      { selection: "LeBron James Over 25.5", event_name: "Lakers @ Suns", market: "player_points", american_odds: 105, ev_pct: 6.20, edge_pct: 3.10, consensus_true_prob: 51.9 },
+      { selection: "Tatum Over 27.5", event_name: "Knicks @ Celtics", market: "player_points", american_odds: -110, ev_pct: 3.40, edge_pct: 1.8, consensus_true_prob: 53.6 }
+    ]
+  };
+
+  function valueOf(item) {
+    return item.ev_pct !== undefined ? item.ev_pct : (item.profit_percent || 0);
+  }
+
+  function render(cfg, data) {
+    document.documentElement.setAttribute("data-theme", cfg.theme === "dark" ? "dark" : "light");
+    if (cfg.title) document.getElementById("seTitle").textContent = cfg.title;
+
+    var subs = {
+      ev: "de-vigged consensus vs FanDuel's price · green = +EV",
+      arb: "risk-free arbitrage · every bar is guaranteed profit",
+      props: "best +EV FanDuel player props vs consensus"
+    };
+    document.getElementById("seSub").textContent = subs[cfg.view] || subs.ev;
+
+    // tabs
+    var tabs = document.getElementById("seTabs");
+    tabs.innerHTML = "";
+    [["ev", "+EV"], ["arb", "Arbitrage"], ["props", "Props"]].forEach(function (t) {
+      var b = document.createElement("button");
+      b.className = "se-tab"; b.textContent = t[1];
+      b.setAttribute("aria-selected", cfg.view === t[0] ? "true" : "false");
+      b.onclick = function () { cfg.view = t[0]; render(cfg, data); };
+      tabs.appendChild(b);
+    });
+
+    var items = (data[cfg.view] || []).slice()
+      .sort(function (a, b) { return valueOf(b) - valueOf(a); })
+      .slice(0, cfg.limit);
+
+    var list = document.getElementById("seList");
+    list.innerHTML = "";
+    if (!items.length) {
+      list.innerHTML = '<div class="se-empty">No opportunities right now.</div>';
+    }
+    items.forEach(function (it) {
+      var v = valueOf(it), color = colorFor(v, cfg.evScale);
+      var row = document.createElement("div");
+      row.className = "se-row";
+
+      var left = document.createElement("div");
+      var meta = it.event_name + " · " + it.market +
+        (it.consensus_true_prob !== undefined ? " · consensus " + it.consensus_true_prob + "%" : "");
+      left.innerHTML = '<div class="se-sel">' + it.selection + '</div>' +
+        '<div class="se-meta">' + meta + '</div>' +
+        '<div class="se-bar" style="background:' + color + '"></div>';
+
+      var odds = document.createElement("div");
+      odds.className = "se-odds"; odds.textContent = fmtOdds(it.american_odds);
+
+      var badge = document.createElement("div");
+      badge.className = "se-badge"; badge.style.background = color;
+      badge.textContent = (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
+
+      row.appendChild(left); row.appendChild(odds); row.appendChild(badge);
+      list.appendChild(row);
+    });
+
+    document.getElementById("seFoot").innerHTML =
+      "Odds: FanDuel (US) · powered by super-ev-scanner — " +
+      '<a class="se-cta" href="#">Bet on FanDuel ›</a>';
+  }
+
+  var cfg = readConfig();
+  if (cfg.dataUrl) {
+    fetch(cfg.dataUrl).then(function (r) { return r.json(); }).then(function (json) {
+      // accept either {ev:[...],arb:[...],props:[...]} or a bare array
+      var data = Array.isArray(json) ? (function () { var o = {}; o[cfg.view] = json; return o; })() : json;
+      render(cfg, Object.assign({ ev: [], arb: [], props: [] }, data));
+    }).catch(function () { render(cfg, SAMPLE); });
+  } else {
+    render(cfg, SAMPLE);
+  }
+})();
+</script>
+</body>
+</html>

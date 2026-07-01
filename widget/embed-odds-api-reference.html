@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>The Odds API — FanDuel widget embed (reference template)</title>
+</head>
+<body>
+<!--
+  REFERENCE: The Odds API's own hosted single-bookmaker widget for FanDuel.
+  This is NOT this project's widget — it requires a widget subscription
+  (a separate `accessKey`) and affiliate links configured on your Odds API
+  account. Kept here for comparison / optional use alongside fanduel-widget.html.
+
+  Params:
+    sportKey       e.g. basketball_nba, americanfootball_nfl
+    accessKey      from your widget subscription (NOT your data API key)
+    bookmakerKeys  single key -> fanduel
+    markets        h2h,spreads,totals
+    marketNames    optional "key:Label" pairs, e.g. h2h:Moneyline
+    oddsFormat     american | decimal
+-->
+<iframe
+  title="FanDuel odds (The Odds API widget)"
+  style="width:100%;max-width:560px;height:680px;border:0;border-radius:12px"
+  src="https://widget.the-odds-api.com/v1/sports/basketball_nba/events/?accessKey=YOUR_WIDGET_ACCESS_KEY&bookmakerKeys=fanduel&oddsFormat=american&markets=h2h,spreads,totals&marketNames=h2h:Moneyline">
+</iframe>
+</body>
+</html>
